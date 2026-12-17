@@ -23,3 +23,16 @@ env/
 # MacOS/Windows garbage
 .DS_Store
 Thumbs.db
+
+# Local models, secrets and derived rasters
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.tiff
+*.TIFF
+*.msk
+.env.*
+!.env.example
+.venv/
+.streamlit/secrets.toml

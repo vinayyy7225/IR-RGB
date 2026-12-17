@@ -1,6 +1,50 @@
-# IR-RGB • Thermal transfer training
+# IR-RGB
 
-Standalone Python 3.11/3.12 project. Extract into a new directory. These commands supersede the earlier ZIP and legacy notebook commands. Use a CUDA-enabled PyTorch installation for full training if available.
+Estimate visible RGB from paired Landsat 8/9 thermal bands B10 and B11. The native workflow uses the original two-channel Pix2Pix generator. No cloud removal or super-resolution is applied.
+
+**Research preview.** Thermal measurements cannot uniquely determine visible colors. Expect uncertain hues, blurred boundaries and occasional grid artifacts. Do not treat these images as optical observations. No pretrained generator or private imagery is distributed here.
+
+## Run on a full scene
+
+Use Python 3.11 or 3.12 from the repository root. Create a virtual environment, activate it and run the following commands.
+
+```sh
+python -m pip install -r requirements-inference.txt
+python thermal_rgb.py scene_B10.TIF scene_B11.TIF outputs/run01 --weights checkpoints/pix2pix_gen_best.pth
+```
+
+Supply two distinct, aligned Level-1 bands from the same acquisition, B10 first. Use a new output directory. Positive valid pixels in each band are independently stretched between the 2nd and 98th percentiles. Full scenes are read into memory. Use a GPU when available.
+
+- `raw.tif` contains the RGB prediction. `color.tif` is a brighter display rendering with smoothed and amplified color differences.
+- Both are losslessly compressed 16-bit RGB GeoTIFFs with the source grid, CRS and a validity mask. Keep any .msk sidecars. The higher bit depth preserves gradations and does not increase spatial detail.
+- Each 256 × 256 tile contributes its central 192 × 192 pixels. Four passes offset by one pixel reduce decoder artifacts. Use `--fast` for one pass.
+- For Colab, upload [IR_to_RGB.ipynb](IR_to_RGB.ipynb) and select GeoTIFF. The default Patches mode only exports 256 × 256 PNG samples. Inspect the notebook before mounting Drive.
+
+## Get compatible weights
+
+For the original generator, install `requirements.txt` and point `data.processed_dir` in [configs/config.yaml](configs/config.yaml) at your train and val folders. Use paired normalized 256 × 256 NPZ patches containing ir (B10/B11), rgb (B4/B3/B2) and nir (B5) in channels-last order. Split scenes before tiling. Use an empty checkpoint directory to avoid resuming a previous run.
+
+```sh
+python training/train_pix2pix.py
+```
+
+The default best generator is `checkpoints/pix2pix_gen_best.pth`. Only load trusted checkpoints. [Fine_Tune.ipynb](Fine_Tune.ipynb) can refine an existing generator. The separate thermal transfer pipeline below uses different weights.
+
+## Quality check
+
+On 12 sampled validation patches from one development run, single-pass RGB MAE was 0.16445 and four-pass RGB MAE was 0.16356. Chroma MAE fell from 0.00736 to 0.00629. These are exploratory results on private data, with no independent test-set claim. Errors use normalized raw predictions, excluding pixels with both IR channels zero. Chroma subtracts the mean across channels at each pixel. A lower error can still look muted.
+
+Run `python -m unittest discover -s tests` for synthetic checks without weights. See [CONTRIBUTING.md](CONTRIBUTING.md) for quality checks and reporting guidelines.
+
+## License status
+
+No project license has been selected. Public visibility alone does not grant an open-source license. Third-party software, model weights and imagery retain their own terms.
+
+---
+
+# Optional thermal transfer experiments
+
+This separate training path includes experimental cloud estimation. Skip it for native two-band prediction.
 
 ## 1. Prepare
 
@@ -42,3 +86,4 @@ The smoke test runs one CPU epoch per stage with temporary synthetic data and ch
 ## Existing processed/train and processed/val folders
 
 [Open the processed-data notebook in Colab](https://colab.research.google.com/github/vinayyy7225/IR-RGB/blob/feature/thermal-transfer/Train_Processed.ipynb). Skip preprocessing for existing 256×256 NPZ files containing normalized ir, rgb and nir. This mode uses transfer.use_cloud=false and a separate checkpoint folder. For local inference copy sr.pth, color.pth and use_cloud.txt together, set transfer.directory to that folder and transfer.use_cloud to false. Clouds may remain in these images. To train cloud removal later, use the raw QA workflow above with a fresh output directory.
+
