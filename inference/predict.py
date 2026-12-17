@@ -301,11 +301,12 @@ def run_inference(scene_dir, model_sr_path=None, model_pix2pix_path=None, output
         checkpoints_dir = str(PROJECT_ROOT / checkpoints_dir)
 
     transfer = config.get("transfer", {}).get("enabled", False)
+    use_cloud = transfer and config["transfer"].get("use_cloud", True)
     if transfer:
         from thermal_transfer import Pipeline
         if model_sr_path or model_pix2pix_path:
             raise ValueError("Set transfer.directory for the three-stage pipeline or disable transfer for legacy weights")
-        net_g = Pipeline(PROJECT_ROOT / config["transfer"]["directory"]).to(device)
+        net_g = Pipeline(PROJECT_ROOT / config["transfer"]["directory"], use_cloud=use_cloud).to(device)
         use_sr = False
     else:
         # The Pix2Pix model was trained on original normalized thermal patches, not
@@ -436,7 +437,7 @@ def run_inference(scene_dir, model_sr_path=None, model_pix2pix_path=None, output
     stitched_rgb = np.zeros((h_pad, w_pad, 3), dtype=np.float32)
     weight_sum = np.zeros((h_pad, w_pad, 1), dtype=np.float32)
 
-    if transfer:
+    if use_cloud:
         mask_votes = np.zeros_like(weight_sum)
     print("Running overlapping patch-wise inference with Hann feathering...")
 
@@ -462,7 +463,7 @@ def run_inference(scene_dir, model_sr_path=None, model_pix2pix_path=None, output
                 generator_input = torch.clamp(net_sr(lr_ir_tensor), 0.0, 1.0)
 
             # Colorization
-            if transfer:
+            if use_cloud:
                 fake_rgb_tensor, mask = net_g(generator_input, return_mask=True)
                 mask_votes[y:y+patch_size, x:x+patch_size] += mask[0,0].cpu().numpy()[...,None] * window_rgb
             else:
@@ -496,7 +497,7 @@ def run_inference(scene_dir, model_sr_path=None, model_pix2pix_path=None, output
     final_rgb_uint8[bg_mask] = 0
 
     mask_path = None
-    if transfer:
+    if use_cloud:
         mask_path = str(Path(output_path).with_suffix("")) + "_estimated_cloud.tif"
         cloud = ((mask_votes[...,0] / weight_sum[...,0])[:h_orig,:w_orig] >= .5).astype("uint8")
         cloud[bg_mask] = 255

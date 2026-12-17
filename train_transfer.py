@@ -59,12 +59,23 @@ def train(config, device):
     clean = [LandsatDataset(data / s, i == 0) for i,s in enumerate(("train","val"))]
     if not all(len(d) for d in clean):
         raise ValueError("Need clear training and validation patches. Check the scene split and QA.")
-    cloud = [CloudPairs(data / ("cloud_"+s), d) for s,d in zip(("train","val"), clean)]
-    pos = torch.tensor(cloud[0].weight, device=device)
+    use_cloud = opts.get("use_cloud", True)
+    cloud = [CloudPairs(data / ("cloud_"+s), d) for s,d in zip(("train","val"), clean)] if use_cloud else []
+    if use_cloud:
+        pos = torch.tensor(cloud[0].weight, device=device)
+    else:
+        print("Training SR and color only. No cloud correction.")
     semantic = SemanticIndexLoss()
     weights = config["models"]["pix2pix"]
     models = {"cloud": Clouds(), "sr": ThermalSR(), "color": UNetGenerator()}
     epochs = [opts["cloud_epochs"], config["training"]["epochs_sr"], config["training"]["epochs_pix2pix"]]
+    if not use_cloud:
+        del models["cloud"]
+        epochs = epochs[1:]
+    mode = root / "use_cloud.txt"
+    if mode.exists() and mode.read_text() != str(use_cloud):
+        raise ValueError("Use a separate checkpoint directory for each mode")
+    mode.write_text(str(use_cloud))
     for (stage, model), end in zip(models.items(), epochs):
         best = root / (stage+".pth")
         resume = root / (stage+"_resume.pth")
@@ -110,7 +121,8 @@ def train(config, device):
                                 loss = F.l1_loss(model(batch["ir_lr"].to(device)), x)
                             else:
                                 with torch.no_grad():
-                                    x, _ = models["cloud"](x)
+                                    if use_cloud:
+                                        x, _ = models["cloud"](x)
                                     x = enhance(models["sr"], x)
                                 y = batch["rgb"].to(device)
                                 pred = model(x)

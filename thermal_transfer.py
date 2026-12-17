@@ -73,17 +73,20 @@ def enhance(sr, x):
 
 
 class Pipeline(nn.Module):
-    def __init__(self, directory):
+    def __init__(self, directory, use_cloud=True):
         super().__init__()
-        self.cloud = Clouds()
+        mode = Path(directory) / "use_cloud.txt"
+        if mode.exists() and mode.read_text() != str(use_cloud):
+            raise ValueError("Checkpoint mode differs from transfer.use_cloud")
+        self.cloud = Clouds() if use_cloud else None
         self.sr = ThermalSR()
         self.color = UNetGenerator()
-        for name in ("cloud", "sr", "color"):
+        for name in self._modules:
             weights = torch.load(Path(directory) / (name + ".pth"), map_location="cpu", weights_only=True)
             getattr(self, name).load_state_dict(weights)
         self.eval()
 
     def forward(self, x, return_mask=False):
-        clear, mask = self.cloud(x)
+        clear, mask = self.cloud(x) if self.cloud is not None else (x, None)
         rgb = self.color(enhance(self.sr, clear))
         return (rgb, mask) if return_mask else rgb

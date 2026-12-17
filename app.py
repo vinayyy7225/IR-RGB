@@ -281,15 +281,22 @@ def main():
     if config.get("transfer", {}).get("enabled"):
         from inference.predict import run_inference
         st.subheader("Thermal to RGB · trained pipeline")
-        st.write("Requires B10 and B11. Cloud-covered areas are estimates. White pixels on the mask indicate predicted cloud or shadow.")
-        if st.button("Generate RGB and estimated cloud mask"):
+        use_cloud = config["transfer"].get("use_cloud", True)
+        if use_cloud:
+            st.write("Requires B10 and B11. Cloud-covered areas are estimates. White pixels on the mask indicate predicted cloud or shadow.")
+        else:
+            st.info("B10/B11 colorization only. Clouds are not corrected.")
+        if st.button("Generate RGB and estimated cloud mask" if use_cloud else "Generate RGB"):
             try:
                 with st.spinner("Processing the full thermal scene..."):
                     result = run_inference(selected_scene_dir, config=config)
                 st.image(result["output_png"], caption="Synthetic RGB")
-                with rasterio.open(result["cloud_mask"]) as mask:
-                    st.image((mask.read(1)==1).astype("uint8")*255, caption="Estimated cloud and shadow")
+                if result["cloud_mask"]:
+                    with rasterio.open(result["cloud_mask"]) as mask:
+                        st.image((mask.read(1)==1).astype("uint8")*255, caption="Estimated cloud and shadow")
                 for key in ("output_tif", "output_png", "cloud_mask"):
+                    if not result[key]:
+                        continue
                     file = Path(result[key])
                     st.download_button(file.name, file.read_bytes(), file_name=file.name, on_click="ignore")
             except (RuntimeError, ValueError, OSError) as exc:
