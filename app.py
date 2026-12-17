@@ -16,7 +16,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from models.realesrgan.model import RRDBNet
+from clear_view import composite
+from inference.predict import find_best_checkpoint
 from models.pix2pix.model import UNetGenerator
 from evaluation.metrics import calculate_psnr, calculate_ssim
 
@@ -242,7 +243,7 @@ def main():
         checkpoints_dir = str(PROJECT_ROOT / checkpoints_dir)
         
     st.markdown('<div class="title-gradient">ISRO Bharatiya Antariksh Hackathon</div>', unsafe_allow_html=True)
-    st.markdown('<div class="subtitle">Thermal Infrared (TIRS) to Ultra-HD True-Color RGB Synthesis Pipeline</div>', unsafe_allow_html=True)
+    st.markdown('<div class="subtitle">Thermal Infrared (TIRS) to Estimated RGB and Clear Optical Views</div>', unsafe_allow_html=True)
     
     scene_folders = sorted([d for d in os.listdir(raw_dir) if os.path.isdir(os.path.join(raw_dir, d)) and d != "processed"]) if os.path.exists(raw_dir) else []
     
@@ -257,23 +258,51 @@ def main():
     st.sidebar.markdown("---")
     st.sidebar.markdown("### 🎛️ Checkpoint Models")
     
-    all_chks = os.listdir(checkpoints_dir) if os.path.exists(checkpoints_dir) else []
-    sr_chks = sorted([f for f in all_chks if f.startswith("realesrgan") and f.endswith(".pth")])
-    pix_chks = sorted([f for f in all_chks if (f.startswith("pix2pix") or f.startswith("pix2pix_gen")) and f.endswith(".pth")])
-    
-    sr_chk = os.path.join(checkpoints_dir, sr_chks[0]) if sr_chks else None
-    pix_chk = os.path.join(checkpoints_dir, pix_chks[0]) if pix_chks else None
-    
-    if sr_chks:
-        st.sidebar.success(f"✔️ Real-ESRGAN: {sr_chks[0]}")
-    else:
-        st.sidebar.warning("⚠️ No Real-ESRGAN checkpoint found.")
-        
-    if pix_chks:
-        st.sidebar.success(f"✔️ Pix2Pix: {pix_chks[0]}")
-    else:
-        st.sidebar.warning("⚠️ No Pix2Pix checkpoint found.")
-        
+    if st.sidebar.checkbox("Clear optical view", value=False):
+        st.subheader("Clear optical view · Landsat 8/9 Level 1")
+        st.write("Select overlapping dates in priority order. Filled areas show another date. Black gaps have no clear observation.")
+        choices = st.multiselect("Alternate scenes", [s for s in scene_folders if s != selected_scene])
+        if st.button("Build clear view"):
+            from uuid import uuid4
+            path = PROJECT_ROOT / config["training"].get("outputs_dir", "outputs") / f"clear_{uuid4().hex[:8]}.tif"
+            try:
+                counts = composite([selected_scene_dir] + [os.path.join(raw_dir, s) for s in choices], path)
+                st.write(counts)
+                with rasterio.open(path) as ds:
+                    ratio = min(1, 1600 / max(ds.height, ds.width))
+                    preview = ds.read(out_shape=(3, max(1, int(ds.height*ratio)), max(1, int(ds.width*ratio))))
+                st.image(preview.transpose(1, 2, 0))
+                for file in (path, path.with_name(path.stem + "_sources.tif")):
+                    st.download_button(file.name, file.read_bytes(), file_name=file.name, on_click="ignore")
+            except (ValueError, OSError, rasterio.errors.RasterioError) as exc:
+                st.error(str(exc))
+        return
+
+    if config.get("transfer", {}).get("enabled"):
+        from inference.predict import run_inference
+        st.subheader("Thermal to RGB · trained pipeline")
+        st.write("Requires B10 and B11. Cloud-covered areas are estimates. White pixels on the mask indicate predicted cloud or shadow.")
+        if st.button("Generate RGB and estimated cloud mask"):
+            try:
+                with st.spinner("Processing the full thermal scene..."):
+                    result = run_inference(selected_scene_dir, config=config)
+                st.image(result["output_png"], caption="Synthetic RGB")
+                with rasterio.open(result["cloud_mask"]) as mask:
+                    st.image((mask.read(1)==1).astype("uint8")*255, caption="Estimated cloud and shadow")
+                for key in ("output_tif", "output_png", "cloud_mask"):
+                    file = Path(result[key])
+                    st.download_button(file.name, file.read_bytes(), file_name=file.name, on_click="ignore")
+            except (RuntimeError, ValueError, OSError) as exc:
+                st.error(str(exc))
+        return
+
+    pix_chk = (find_best_checkpoint(checkpoints_dir, "pix2pix_gen")
+               or find_best_checkpoint(checkpoints_dir, "pix2pix_checkpoint"))
+    if not pix_chk:
+        st.error("A trained Pix2Pix generator is required for thermal synthesis.")
+        return
+    st.sidebar.success(Path(pix_chk).name)
+
     # Crop size selector
     crop_size = st.sidebar.select_slider("Inference Viewport Resolution", options=[512, 1024, 1536, 2048], value=1024)
     
@@ -302,7 +331,7 @@ def main():
     
     with tab_enhance:
         st.markdown("### Interactive Ultra-HD Colorization & Deep Zoom")
-        st.write("Generate high-fidelity true color from thermal bands and zoom in smoothly without quality loss.")
+        st.write("Synthetic RGB estimate. Clouds can remain here. Use Clear optical view for a multi-date mosaic.")
         
         if st.button("✨ Run Ultra HD Synthesis"):
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -310,18 +339,9 @@ def main():
             patch_size = config["data"]["patch_size"]
             
             # Load models
-            net_sr = RRDBNet(in_nc=2, out_nc=2, nf=config["models"]["realesrgan"]["num_filters"], nb=config["models"]["realesrgan"]["num_blocks"], gc=32, upscale=scale).to(device)
-            if sr_chk and os.path.exists(sr_chk):
-                weights_sr = torch.load(sr_chk, map_location=device)
-                if "model" in weights_sr: weights_sr = weights_sr["model"]
-                net_sr.load_state_dict(weights_sr)
-            net_sr.eval()
-            
             net_g = UNetGenerator(input_nc=2, output_nc=3, num_downs=8, ngf=64).to(device)
-            if pix_chk and os.path.exists(pix_chk):
-                weights_g = torch.load(pix_chk, map_location=device)
-                if "generator" in weights_g: weights_g = weights_g["generator"]
-                net_g.load_state_dict(weights_g)
+            weights_g = torch.load(pix_chk, map_location="cpu", weights_only=True)
+            net_g.load_state_dict(weights_g.get("generator", weights_g))
             net_g.eval()
             
             # Stitching with 50% overlap and Hann window
@@ -338,7 +358,7 @@ def main():
             weight_sum = np.zeros((h_p, w_p, 1), dtype=np.float32)
             
             w_1d = np.hanning(patch_size)
-            w_2d = np.outer(w_1d, w_1d)[:, :, None].astype(np.float32)
+            w_2d = np.maximum(np.outer(w_1d, w_1d), 1e-3)[:, :, None].astype(np.float32)
             
             with torch.no_grad():
                 for y in range(0, h_p - patch_size + 1, stride):
@@ -346,10 +366,7 @@ def main():
                         p_ir = padded_ir[y : y + patch_size, x : x + patch_size]
                         t_ir = torch.from_numpy(p_ir).permute(2, 0, 1).unsqueeze(0).float().to(device)
                         
-                        lr_ir = torch.nn.functional.interpolate(t_ir, size=(patch_size // scale, patch_size // scale), mode='bilinear', align_corners=False)
-                        sr_ir = torch.clamp(net_sr(lr_ir), 0.0, 1.0)
-                        
-                        fake_rgb = net_g(sr_ir)
+                        fake_rgb = net_g(t_ir)
                         fake_rgb = torch.clamp((fake_rgb + 1.0) * 0.5, 0.0, 1.0)
                         
                         rgb_out = fake_rgb.squeeze(0).permute(1, 2, 0).cpu().numpy()
@@ -408,7 +425,7 @@ def main():
             
     with tab_ndvi:
         st.markdown("### Physical Spectral Consistency (NDVI)")
-        st.write("Verifies that the generated optical vegetation reflectance obeys physical earth observation laws.")
+        st.write("Reference-only proxy using normalized bands.")
         nir_min, nir_max = get_percentile_min_max(data["B5"])
         norm_nir = normalize_band(data["B5"], nir_min, nir_max)
         gt_red = gt_rgb[:, :, 0]

@@ -5,7 +5,6 @@ import glob
 from pathlib import Path
 import numpy as np
 import rasterio
-from tqdm import tqdm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -65,6 +64,22 @@ def preprocess_scene(scene_dir, config):
             print(f"Error: Shape mismatch for band {name} in scene {scene_dir}")
             return None
             
+    # Exclude entire contaminated patches so clouds never become RGB labels.
+    qa_path = base_path + "_QA_PIXEL.TIF"
+    if config.get("transfer", {}).get("enabled") and not os.path.isfile(qa_path):
+        raise FileNotFoundError(f"Transfer training requires {qa_path}")
+    if os.path.isfile(qa_path):
+        from clear_view import blocked
+        with rasterio.open(qa_path) as qa, rasterio.open(paths["B2"]) as ref:
+            if (qa.shape, qa.transform, qa.crs) != (ref.shape, ref.transform, ref.crs):
+                raise ValueError("QA_PIXEL must match the training grid")
+            flags = qa.read(1)
+            reject = blocked(flags) | (flags == 0)
+            reject[(flags & 1 != 0) | (flags == 0)] = False
+    else:
+        print(f"No QA_PIXEL for {scene_dir}, training patches are unfiltered")
+        reject = None
+
     # Compute robust normalization parameters
     normalized_data = {}
     
@@ -96,6 +111,9 @@ def preprocess_scene(scene_dir, config):
     # Since background DN is 0, we identify background pixels
     valid_mask = (data["B2"] > 0) & (data["B10"] > 0)
     
+    if reject is not None:
+        valid_mask &= (flags != 0) & ((flags & 1) == 0) & (data["B11"] > 0)
+        valid_mask = np.ma.array(valid_mask, mask=reject)
     return rgb_stack, ir_stack, nir_stack, valid_mask
 
 def save_patches(scene_name, rgb_stack, ir_stack, nir_stack, valid_mask, output_dir, config):
@@ -114,6 +132,16 @@ def save_patches(scene_name, rgb_stack, ir_stack, nir_stack, valid_mask, output_
             # Extract patches
             patch_valid = valid_mask[y : y + patch_size, x : x + patch_size]
             
+            if config.get("transfer", {}).get("enabled"):
+                if not np.all(np.ma.getdata(patch_valid)):
+                    continue
+                cloud = np.ma.getmaskarray(patch_valid)
+                cloud_dir = Path(output_dir).parent / ("cloud_" + Path(output_dir).name)
+                cloud_dir.mkdir(exist_ok=True)
+                np.savez_compressed(cloud_dir / f"{scene_name}_p_{y}_{x}.npz",
+                                    ir=ir_stack[y:y+patch_size, x:x+patch_size], mask=cloud)
+            if np.ma.is_masked(patch_valid):
+                continue
             # Check background proportion
             bg_proportion = 1.0 - (np.sum(patch_valid) / (patch_size * patch_size))
             if bg_proportion > max_bg_pct:
@@ -140,10 +168,14 @@ def main():
     raw_dir = config["data"]["raw_dir"]
     processed_dir = config["data"]["processed_dir"]
     
+    raw_dir = PROJECT_ROOT / raw_dir
+    processed_dir = PROJECT_ROOT / processed_dir
+    if config.get("transfer", {}).get("enabled") and any(processed_dir.glob("*/*.npz")):
+        raise ValueError("Use an empty processed_dir to avoid stale or overlapping splits")
     # Get all scene directories
     scene_dirs = sorted([
         os.path.join(raw_dir, d) for d in os.listdir(raw_dir) 
-        if os.path.isdir(os.path.join(raw_dir, d)) and d != "processed"
+        if os.path.isdir(os.path.join(raw_dir, d)) and d != "processed" and list((raw_dir / d).glob("*_B10.TIF"))
     ])
     
     print(f"Found {len(scene_dirs)} scenes.")
