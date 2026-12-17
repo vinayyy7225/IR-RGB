@@ -1,11 +1,11 @@
 rasterio
 pyyaml
 scikit-image
-torch
+torch>=2.4
 torchvision
 numpy
 scipy
 tqdm
-streamlit
+streamlit>=1.44
 pillow
 matplotlib

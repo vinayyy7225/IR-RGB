@@ -2,7 +2,7 @@
 
 data:
   raw_dir: "../FILES"
-  processed_dir: "../FILES/processed"
+  processed_dir: "../FILES/processed_transfer"
   patch_size: 256
   stride: 256
   train_split: 0.8
@@ -27,3 +27,14 @@ training:
   save_epoch_freq: 2
   checkpoints_dir: "checkpoints"
   outputs_dir: "outputs"
+
+# Pix2Pix is trained using original HR thermal patches, not SR predictions.
+inference:
+  use_super_resolution: false
+
+transfer:
+  enabled: true
+  directory: checkpoints/thermal_v1
+  pretrained: checkpoints/RealESRGAN_x4plus.pth
+  batch: 2
+  cloud_epochs: 10
