@@ -38,3 +38,7 @@ Use a separate prediction folder containing only matching *_B10.TIF and *_B11.TI
     python smoke.py
 
 The smoke test runs one CPU epoch per stage with temporary synthetic data and checks a thermal-only export. It uses the official download cache. Test checkpoints are temporary. It does not measure satellite accuracy.
+
+## Existing processed/train and processed/val folders
+
+[Open the processed-data notebook in Colab](https://colab.research.google.com/github/vinayyy7225/IR-RGB/blob/feature/thermal-transfer/Train_Processed.ipynb). Skip preprocessing for existing 256×256 NPZ files containing normalized ir, rgb and nir. This mode uses transfer.use_cloud=false and a separate checkpoint folder. For local inference copy sr.pth, color.pth and use_cloud.txt together, set transfer.directory to that folder and transfer.use_cloud to false. Clouds may remain in these images. To train cloud removal later, use the raw QA workflow above with a fresh output directory.
